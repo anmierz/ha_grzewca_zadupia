@@ -2,6 +2,12 @@
 
 Integracja sterująca ogrzewaniem w Home Assistant oparta o dynamiczną listę stref grzewczych.
 
+## 🚀 Funkcje
+* **Wielostrefowość (Opcja A)**: Dowolna liczba stref definiowana jawnie w `configuration.yaml`.
+* **Symetryczna Histereza**: Domyślna wartość `0.2°C` (włączenie przy `nastawa - 0.2°C`, wyłączenie przy `nastawa + 0.2°C`).
+* **Sterowanie Piecem (Logiczny OR)**: Piec pracuj dopóki przynajmniej jedna strefa wymaga dogrzania.
+* **Integracja HACS**: Pełna obsługa instalacji i aktualizacji przez Marketplace.
+
 ## 📁 Struktura Repozytorium
 
 ```text
@@ -24,6 +30,7 @@ ha_grzewca_zadupia/
 ```yaml
 grzewca_zadupia:
   piec_switch: switch.symulator_piec
+  histereza: 0.2
   strefy:
     - nazwa: "Salon"
       czujnik_temp: sensor.symulator_temp_salon
@@ -38,7 +45,7 @@ grzewca_zadupia:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install pytest homeassistant voluptuous
+pip install pytest homeassistant
 pytest
 ```
 

@@ -1,7 +1,6 @@
 """Integracja Grzewca Zadupia dla Home Assistant."""
 import logging
 import voluptuous as vol
-
 import homeassistant.helpers.config_validation as cv
 
 _LOGGER = logging.getLogger(__name__)
@@ -17,25 +16,100 @@ STREFA_SCHEMA = vol.Schema({
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({
         vol.Required("piec_switch"): cv.entity_id,
+        vol.Optional("histereza", default=0.2): vol.Coerce(float),
         vol.Required("strefy"): vol.All(cv.ensure_list, [STREFA_SCHEMA]),
     })
 }, extra=vol.ALLOW_EXTRA)
 
 
+class GrzewcaManager:
+    """Zarządza logiką stref ogrzewania i sterowaniem piecem z uwzględnieniem histerezy."""
+
+    def __init__(self, hass, config):
+        self.hass = hass
+        self.piec_switch = config["piec_switch"]
+        self.histereza = float(config.get("histereza", 0.2))
+        self.strefy_config = config["strefy"]
+        # Stan zapotrzebowania dla każdej strefy (True/False)
+        self.stany_stref = {s["nazwa"]: False for s in self.strefy_config}
+
+    def _pobierz_wartosc_float(self, entity_id: str) -> float | None:
+        """Bezpieczny odczyt wartości float z stanu encji."""
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in ("unavailable", "unknown"):
+            return None
+        try:
+            return float(state.state)
+        except ValueError:
+            return None
+
+    def aktualizuj_i_przelicz(self) -> bool:
+        """
+        Przelicza zapotrzebowanie dla wszystkich stref z uwzględnieniem histerezy.
+        Zwraca True jeśli przynajmniej jedna strefa wymaga grzania (logiczny OR).
+        """
+        przynajmniej_jedna_strefa_grzeje = False
+
+        for strefa in self.strefy_config:
+            nazwa = strefa["nazwa"]
+            temp_aktualna = self._pobierz_wartosc_float(strefa["czujnik_temp"])
+            temp_nastawiona = self._pobierz_wartosc_float(strefa["nastawa_temp"])
+
+            # Jeśli brak odczytu, zachowujemy dotychczasowy stan strefy
+            if temp_aktualna is None or temp_nastawiona is None:
+                _LOGGER.warning("Brak odczytu dla strefy %s. Pomijam przeliczenie strefy.", nazwa)
+                if self.stany_stref[nazwa]:
+                    przynajmniej_jedna_strefa_grzeje = True
+                continue
+
+            stan_obecny = self.stany_stref[nazwa]
+
+            # Logika pętli histerezy symetrycznej (+/- histereza)
+            if not stan_obecny:
+                # Strefa nie grzała -> włączamy jeśli temp <= nastawa - histereza
+                if temp_aktualna <= (temp_nastawiona - self.histereza):
+                    self.stany_stref[nazwa] = True
+                    _LOGGER.info(
+                        "🔥 Strefa [%s] wymaga grzania (Temp: %s°C <= %s°C)",
+                        nazwa, temp_aktualna, temp_nastawiona - self.histereza
+                    )
+            else:
+                # Strefa grzała -> wyłączamy dopiero gdy temp >= nastawa + histereza
+                if temp_aktualna >= (temp_nastawiona + self.histereza):
+                    self.stany_stref[nazwa] = False
+                    _LOGGER.info(
+                        "❄️ Strefa [%s] osiągnęła temperaturę (Temp: %s°C >= %s°C)",
+                        nazwa, temp_aktualna, temp_nastawiona + self.histereza
+                    )
+
+            if self.stany_stref[nazwa]:
+                przynajmniej_jedna_strefa_grzeje = True
+
+        # Sterowanie piecem (Logiczny OR)
+        stan_pieca = self.hass.states.get(self.piec_switch)
+        piec_jest_wlaczony = stan_pieca is not None and stan_pieca.state == "on"
+
+        if przynajmniej_jedna_strefa_grzeje and not piec_jest_wlaczony:
+            _LOGGER.info("🚀 Włączam piec (%s) - przynajmniej jedna strefa wymaga ciepła.", self.piec_switch)
+            self.hass.async_create_task(
+                self.hass.services.async_call("switch", "turn_on", {"entity_id": self.piec_switch})
+            )
+        elif not przynajmniej_jedna_strefa_grzeje and piec_jest_wlaczony:
+            _LOGGER.info("🛑 Wyłączam piec (%s) - żadna strefa nie zgłasza zapotrzebowania.", self.piec_switch)
+            self.hass.async_create_task(
+                self.hass.services.async_call("switch", "turn_off", {"entity_id": self.piec_switch})
+            )
+
+        return przynajmniej_jedna_strefa_grzeje
+
+
 async def async_setup(hass, config):
-    """Inicjalizacja integracji z pliku configuration.yaml."""
-    if DOMAIN not in config:
+    """Inicjalizacja komponentu Grzewca Zadupia."""
+    conf = config.get(DOMAIN)
+    if conf is None:
         return True
 
-    conf = config[DOMAIN]
-    piec_switch = conf["piec_switch"]
-    strefy = conf["strefy"]
-
-    _LOGGER.info("🔥 Integracja Grzewca Zadupia załadowana! Piec: %s, Liczba stref: %d", piec_switch, len(strefy))
-
-    hass.data[DOMAIN] = {
-        "piec_switch": piec_switch,
-        "strefy": strefy,
-    }
-
+    manager = GrzewcaManager(hass, conf)
+    hass.data[DOMAIN] = manager
+    _LOGGER.info("🔥 Integracja Grzewca Zadupia została pomyślnie załadowana.")
     return True
