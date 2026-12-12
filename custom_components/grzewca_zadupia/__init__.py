@@ -34,13 +34,34 @@ class GrzewcaManager:
         self.stany_stref = {s["nazwa"]: False for s in self.strefy_config}
 
     def _pobierz_wartosc_float(self, entity_id: str) -> float | None:
-        """Bezpieczny odczyt wartości float z stanu encji."""
+        """Odczytuje wartość liczbową z encji HA z pełną diagnostyką przyczyn braku danych."""
         state = self.hass.states.get(entity_id)
-        if state is None or state.state in ("unavailable", "unknown"):
+
+        # 1. Brak encji w rejestrze HA -> błąd konfiguracji
+        if state is None:
+            _LOGGER.error(
+                "❌ BŁĄD KONFIGURACJI: Encja '%s' nie istnieje w Home Assistant! "
+                "Sprawdź poprawność encji w configuration.yaml.", 
+                entity_id
+            )
             return None
+
+        # 2. Encja istnieje, ale nie ma wartości -> brak komunikacji / start HA
+        if state.state in ("unavailable", "unknown"):
+            _LOGGER.warning(
+                "⏳ Encja '%s' jest w stanie '%s'. Oczekiwanie na gotowość...", 
+                entity_id, state.state
+            )
+            return None
+
+        # 3. SUKCES: Konwersja tekstu na liczbę float
         try:
-            return float(state.state)
+            return float(state.state)  # <--- TUTAJ ZWRACANA JEST LICZBA (np. 21.5)
         except ValueError:
+            _LOGGER.error(
+                "❌ BŁĄD WARTOŚCI: Encja '%s' ma wartość '%s', której nie można przekonwertować na liczbę!", 
+                entity_id, state.state
+            )
             return None
 
     def aktualizuj_i_przelicz(self) -> bool:
