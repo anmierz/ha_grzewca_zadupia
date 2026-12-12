@@ -33,6 +33,8 @@ class GrzewcaManager:
         self.strefy_config = config["strefy"]
         # Stan zapotrzebowania dla każdej strefy (True/False)
         self.stany_stref = {s["nazwa"]: False for s in self.strefy_config}
+        # Zapamiętany docelowy stan pieca do ochrony przed wyścigami (Race Condition)
+        self._docelowy_stan_pieca: bool | None = None
 
     def _pobierz_wartosc_float(self, entity_id: str) -> float | None:
         """Odczytuje wartość liczbową z encji HA z pełną diagnostyką przyczyn braku danych."""
@@ -60,7 +62,7 @@ class GrzewcaManager:
             return float(state.state)
         except ValueError:
             _LOGGER.error(
-                "❌ BŁĄD WARTOŚCI: Encja '%s' ma wartość '%s', której nie można przekonwertować na liczbę!", 
+                "❌ BŁĄD WARTOŚCI: Encja '%s' ma wartość '%s', której nie można przekonwertować na liczbę!",
                 entity_id, state.state
             )
             return None
@@ -107,16 +109,21 @@ class GrzewcaManager:
             if self.stany_stref[nazwa]:
                 przynajmniej_jedna_strefa_grzeje = True
 
-        # Sterowanie piecem (Logiczny OR)
-        stan_pieca = self.hass.states.get(self.piec_switch)
-        piec_jest_wlaczony = stan_pieca is not None and stan_pieca.state == "on"
+        # Sterowanie piecem (Logiczny OR z ochroną przed wyścigami)
+        if self._docelowy_stan_pieca is not None:
+            piec_jest_wlaczony = self._docelowy_stan_pieca
+        else:
+            stan_pieca = self.hass.states.get(self.piec_switch)
+            piec_jest_wlaczony = stan_pieca is not None and stan_pieca.state == "on"
 
         if przynajmniej_jedna_strefa_grzeje and not piec_jest_wlaczony:
+            self._docelowy_stan_pieca = True
             _LOGGER.info("🚀 Włączam piec (%s) - przynajmniej jedna strefa wymaga ciepła.", self.piec_switch)
             self.hass.async_create_task(
                 self.hass.services.async_call("switch", "turn_on", {"entity_id": self.piec_switch})
             )
         elif not przynajmniej_jedna_strefa_grzeje and piec_jest_wlaczony:
+            self._docelowy_stan_pieca = False
             _LOGGER.info("🛑 Wyłączam piec (%s) - żadna strefa nie zgłasza zapotrzebowania.", self.piec_switch)
             self.hass.async_create_task(
                 self.hass.services.async_call("switch", "turn_off", {"entity_id": self.piec_switch})

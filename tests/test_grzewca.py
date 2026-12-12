@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 from custom_components.grzewca_zadupia import GrzewcaManager
 import pytest
 
@@ -125,6 +125,39 @@ class TestGrzewcaManager(unittest.TestCase):
 
         # SPRAWDZENIE: Nasłuchiwacz został poprawnie zarejestrowany (call_count >= 1)
         self.assertGreater(mock_hass.bus.async_listen.call_count, 0)
+
+    def test_zapobieganie_wyscigom_race_condition(self):
+        """Test 4: Zapobieganie wielokrotnym wywołaniom serwisu przy szybkich zdarzeniach."""
+        mock_hass = MagicMock()
+        states_dict = {
+            "switch.symulator_piec": Mock(state="off"),
+            "sensor.temp_salon": Mock(state="19.0"),
+            "input_number.target_salon": Mock(state="20.0"),
+        }
+        mock_hass.states.get.side_effect = lambda eid: states_dict.get(eid)
+
+        conf = {
+            "piec_switch": "switch.symulator_piec",
+            "hastereza": 0.2,
+            "strefy": [
+                {
+                    "nazwa": "Salon",
+                    "czujnik_temp": "sensor.temp_salon",
+                    "nastawa_temp": "input_number.target_salon",
+                }
+            ],
+        }
+
+        manager = GrzewcaManager(mock_hass, conf)
+
+        # 1. Pierwsze przeliczenie wysyła turn_on
+        manager.aktualizuj_i_przelicz()
+        self.assertEqual(mock_hass.services.async_call.call_count, 1)
+
+        # 2. Drugie natychmiastowe przeliczenie (gdy stan w HA nie zdążył się odświeżyć w states)
+        # nie powiela wywołania serwisu turn_on
+        manager.aktualizuj_i_przelicz()
+        self.assertEqual(mock_hass.services.async_call.call_count, 1)
 
 if __name__ == "__main__":
     unittest.main()
