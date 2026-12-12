@@ -3,7 +3,7 @@
 Integracja sterująca ogrzewaniem w Home Assistant oparta o dynamiczną listę stref grzewczych.
 
 ## 🚀 Funkcje
-* **Wielostrefowość (Opcja A)**: Dowolna liczba stref definiowana jawnie w `configuration.yaml`.
+* **Wielostrefowość**: Dowolna liczba stref definiowana jawnie w `configuration.yaml`.
 * **Symetryczna Histereza**: Domyślna wartość `0.2°C` (włączenie przy `nastawa - 0.2°C`, wyłączenie przy `nastawa + 0.2°C`).
 * **Sterowanie Piecem (Logiczny OR)**: Piec pracuj dopóki przynajmniej jedna strefa wymaga dogrzania.
 * **Integracja HACS**: Pełna obsługa instalacji i aktualizacji przez Marketplace.
