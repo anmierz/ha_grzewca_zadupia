@@ -120,13 +120,13 @@ class GrzewcaManager:
             self._docelowy_stan_pieca = True
             _LOGGER.info("🚀 Włączam piec (%s) - przynajmniej jedna strefa wymaga ciepła.", self.piec_switch)
             self.hass.async_create_task(
-                self.hass.services.async_call("switch", "turn_on", {"entity_id": self.piec_switch})
+                self.hass.services.async_call("homeassistant", "turn_on", {"entity_id": self.piec_switch})
             )
         elif not przynajmniej_jedna_strefa_grzeje and piec_jest_wlaczony:
             self._docelowy_stan_pieca = False
             _LOGGER.info("🛑 Wyłączam piec (%s) - żadna strefa nie zgłasza zapotrzebowania.", self.piec_switch)
             self.hass.async_create_task(
-                self.hass.services.async_call("switch", "turn_off", {"entity_id": self.piec_switch})
+                self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": self.piec_switch})
             )
 
         return przynajmniej_jedna_strefa_grzeje
