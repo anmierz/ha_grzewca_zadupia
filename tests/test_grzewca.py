@@ -1,6 +1,14 @@
 import unittest
 from unittest.mock import MagicMock
 from custom_components.grzewca_zadupia import GrzewcaManager
+import pytest
+
+from custom_components.grzewca_zadupia import (
+    CONFIG_SCHEMA,
+    DOMAIN,
+    GrzewcaManager,
+    async_setup,
+)
 
 class TestGrzewcaManager(unittest.TestCase):
     def setUp(self):
@@ -21,7 +29,7 @@ class TestGrzewcaManager(unittest.TestCase):
     def test_pobierz_wartosc_float_brak_encji(self):
         # Case 1: Encja nie istnieje w rejestrze (None)
         self.hass.states.get.return_value = None
-        val = self.manager._pobierz_wartosc_float("sensor.brak")
+        val = self.manager._pobierz_wartosc_float("sensor.literowka")
         self.assertIsNone(val)
 
     def test_pobierz_wartosc_float_unavailable(self):
@@ -90,6 +98,33 @@ class TestGrzewcaManager(unittest.TestCase):
         self.temp_salon = 20.2
         self.manager.aktualizuj_i_przelicz()
         self.assertFalse(self.manager.stany_stref["Salon"])
+
+    @pytest.mark.asyncio
+    def test_async_setup_rejestracja_nasluchiwania(self):
+        """Test weryfikujący, czy przy inicjalizacji integracja rejestruje nasłuchiwanie zdarzeń."""
+        import asyncio
+
+        mock_hass = MagicMock()
+        mock_hass.data = {}
+
+        config = {
+            DOMAIN: {
+                "piec_switch": "switch.symulator_piec",
+                "strefy": [
+                    {
+                        "nazwa": "Salon",
+                        "czujnik_temp": "sensor.symulator_temp_salon",
+                        "nastawa_temp": "input_number.target_salon",
+                    }
+                ],
+            }
+        }
+
+        res = asyncio.run(async_setup(mock_hass, config))
+        self.assertTrue(res)
+
+        # SPRAWDZENIE: Nasłuchiwacz został poprawnie zarejestrowany (call_count >= 1)
+        self.assertGreater(mock_hass.bus.async_listen.call_count, 0)
 
 if __name__ == "__main__":
     unittest.main()

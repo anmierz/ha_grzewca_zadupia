@@ -2,6 +2,7 @@
 import logging
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.event import async_track_state_change_event
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ class GrzewcaManager:
         if state is None:
             _LOGGER.error(
                 "❌ BŁĄD KONFIGURACJI: Encja '%s' nie istnieje w Home Assistant! "
-                "Sprawdź poprawność encji w configuration.yaml.", 
+                "Sprawdź poprawność encji w configuration.yaml.",
                 entity_id
             )
             return None
@@ -49,14 +50,14 @@ class GrzewcaManager:
         # 2. Encja istnieje, ale nie ma wartości -> brak komunikacji / start HA
         if state.state in ("unavailable", "unknown"):
             _LOGGER.warning(
-                "⏳ Encja '%s' jest w stanie '%s'. Oczekiwanie na gotowość...", 
+                "⏳ Encja '%s' jest w stanie '%s'. Oczekiwanie na gotowość...",
                 entity_id, state.state
             )
             return None
 
         # 3. SUKCES: Konwersja tekstu na liczbę float
         try:
-            return float(state.state)  # <--- TUTAJ ZWRACANA JEST LICZBA (np. 21.5)
+            return float(state.state)
         except ValueError:
             _LOGGER.error(
                 "❌ BŁĄD WARTOŚCI: Encja '%s' ma wartość '%s', której nie można przekonwertować na liczbę!", 
@@ -132,5 +133,26 @@ async def async_setup(hass, config):
 
     manager = GrzewcaManager(hass, conf)
     hass.data[DOMAIN] = manager
-    _LOGGER.info("🔥 Integracja Grzewca Zadupia została pomyślnie załadowana.")
+
+    # Zbierzmy wszystkie encje do nasłuchiwania (czujniki i nastawy ze wszystkich stref)
+    encji_do_nasluchu = []
+    for strefa in conf["strefy"]:
+        encji_do_nasluchu.append(strefa["czujnik_temp"])
+        encji_do_nasluchu.append(strefa["nastawa_temp"])
+
+    async def _obsluz_zmiane_stanu(event):
+        """Reakcja na zmianę dowolnej encji czujnika lub nastawy."""
+        _LOGGER.debug("Zdarzenie zmiany stanu dla encji w Grzewcy: %s", event.data.get("entity_id"))
+        manager.aktualizuj_i_przelicz()
+
+    # Rejestracja nasłuchiwacza zdarzeń w magistrali HA
+    async_track_state_change_event(hass, encji_do_nasluchu, _obsluz_zmiane_stanu)
+
+    # Pierwsze przeliczenie od razu przy starcie integracji
+    manager.aktualizuj_i_przelicz()
+
+    _LOGGER.info(
+        "🔥 Integracja Grzewca Zadupia została pomyślnie załadowana. Nasłuchiwanie na %d encjach.",
+        len(encji_do_nasluchu)
+    )
     return True
