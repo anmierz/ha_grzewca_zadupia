@@ -6,5 +6,5 @@
   ],
   "documentation": "https://github.com/anmierz/ha_grzewca_zadupia",
   "iot_class": "local_polling",
-  "version": "0.1.4"
+  "version": "0.1.5"
 }
