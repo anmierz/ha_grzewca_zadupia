@@ -2,6 +2,7 @@
 import logging
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
+from homeassistant.components import frontend
 from homeassistant.helpers.event import async_track_state_change_event
 
 _LOGGER = logging.getLogger(__name__)
@@ -162,4 +163,21 @@ async def async_setup(hass, config):
         "🔥 Integracja Grzewca Zadupia została pomyślnie załadowana. Nasłuchiwanie na %d encjach.",
         len(encji_do_nasluchu)
     )
+
+    # Rejestrujemy plik JS w HTTP serwerze HA
+    hass.http.register_static_path(
+        "/grzewca_zadupia/grzewca-panel.js",
+        hass.config.path("custom_components/grzewca_zadupia/grzewca-panel.js"),
+    )
+
+    # Dodajemy nową zakładkę do lewego menu HA
+    frontend.async_register_built_in_panel(
+        hass,
+        component_name="custom",
+        sidebar_title="Grzewca Zadupia",
+        sidebar_icon="mdi:fire",
+        frontend_url_path="grzewca-panel",
+        config={"js_url": "/grzewca_zadupia/grzewca-panel.js"},
+    )
+
     return True
