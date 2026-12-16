@@ -2,8 +2,12 @@
 import logging
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
+# Wymagane importy dla statycznych ścieżek HTTP i panelu bocznego:
 from homeassistant.components import frontend
+from homeassistant.components.http import StaticPathConfig
+
 from homeassistant.helpers.event import async_track_state_change_event
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,20 +168,26 @@ async def async_setup(hass, config):
         len(encji_do_nasluchu)
     )
 
-    # Rejestrujemy plik JS w HTTP serwerze HA
-    hass.http.register_static_path(
-        "/grzewca_zadupia/grzewca-panel.js",
-        hass.config.path("custom_components/grzewca_zadupia/grzewca-panel.js"),
-    )
+    # Nowa asynchroniczna rejestracja ścieżki statycznej dla nowszych HA
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(
+            url_path="/grzewca_zadupia/grzewca-panel.js",
+            path=hass.config.path("custom_components/grzewca_zadupia/grzewca-panel.js"),
+            cache_headers=False,  # <--- Wyłącza cache podczas dewelopowania!
+        )
+    ])
 
-    # Dodajemy nową zakładkę do lewego menu HA
+    # Rejestracja panelu bocznego dla custom Web Component
     frontend.async_register_built_in_panel(
         hass,
         component_name="custom",
         sidebar_title="Grzewca Zadupia",
         sidebar_icon="mdi:fire",
         frontend_url_path="grzewca-panel",
-        config={"js_url": "/grzewca_zadupia/grzewca-panel.js"},
+        config={
+            "name": "grzewca-panel",
+            "module_url": "/grzewca_zadupia/grzewca-panel.js",  # <--- module_url zamiast js_url
+        },
     )
 
     return True
