@@ -1,12 +1,11 @@
 import unittest
 from unittest.mock import MagicMock, Mock
-from custom_components.grzewca_zadupia import GrzewcaManager
+from custom_components.grzewca_zadupia.grzewca_manager import GrzewcaManager
 import pytest
 
 from custom_components.grzewca_zadupia import (
     CONFIG_SCHEMA,
     DOMAIN,
-    GrzewcaManager,
     async_setup,
 )
 

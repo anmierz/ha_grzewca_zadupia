@@ -4,10 +4,8 @@ from unittest.mock import MagicMock
 import pytest
 import voluptuous as vol
 
-from custom_components.grzewca_zadupia import (
-    GrzewcaManager,
-    waliduj_czas_trybu_pracy,
-)
+from custom_components.grzewca_zadupia import waliduj_czas_trybu_pracy
+from custom_components.grzewca_zadupia.grzewca_manager import GrzewcaManager
 
 # =====================================================================
 # 1. TESTY POPRAWNYCH WARTOŚCI (ZAKRES 15m - 48h)
