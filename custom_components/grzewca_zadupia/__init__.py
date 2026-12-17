@@ -2,11 +2,66 @@
 import logging
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
+from datetime import timedelta
 from homeassistant.helpers.event import async_track_state_change_event
 
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "grzewca_zadupia"
+
+MIN_CZAS_TRYBU = timedelta(minutes=15)
+MAX_CZAS_TRYBU = timedelta(hours=48)
+
+
+def waliduj_czas_trybu_pracy(value):
+    """Rygorystyczna walidacja parametru czas_trybu_pracy w zakresie 15m - 48h."""
+
+    # 1. Odrzucamy typ bool
+    if isinstance(value, bool):
+        raise vol.Invalid("Parametr 'czas_trybu_pracy' nie może być wartością logiczną (True/False).")
+
+    # 2. Odrzucamy wartości float (np. 30.0)
+    if isinstance(value, float):
+        raise vol.Invalid("Parametr 'czas_trybu_pracy' nie może być liczbą float. Użyj liczby całkowitej int (np. 30) lub formatu '00:30:00'.")
+
+    td_result = None
+
+    # 3. Akceptujemy czysty int (interpretowany jako liczba minut)
+    if type(value) is int:
+        td_result = timedelta(minutes=value)
+
+    # 4. Obsługa ciągów znaków (str)
+    elif isinstance(value, str):
+        val_str = value.strip()
+
+        # Odrzucamy cyfry w stringu, np. "30"
+        if val_str.isdigit():
+            raise vol.Invalid("Parametr 'czas_trybu_pracy' w cudzysłowie nie może być samą cyfrą (np. '30'). Użyj liczby 30 bez cudzysłowu lub formatu '00:30:00'.")
+
+        # Jeśli to encja HA (np. input_number.czas, timer.grzanie) - zwracamy ID encji
+        if "." in val_str:
+            return cv.entity_id(val_str)
+
+        # W przeciwnym razie parsujemy format HH:MM:SS
+        try:
+            td_result = cv.time_period(val_str)
+        except vol.Invalid:
+            raise vol.Invalid("Nieprawidłowy format czasu w 'czas_trybu_pracy'. Użyj formatu 'HH:MM:SS' (np. '01:30:00').")
+
+    # 5. Obiekt timedelta
+    elif isinstance(value, timedelta):
+        td_result = value
+    else:
+        td_result = cv.time_period(value)
+
+    # 6. Weryfikacja zakresu (15 min - 48h)
+    if td_result < MIN_CZAS_TRYBU or td_result > MAX_CZAS_TRYBU:
+        raise vol.Invalid(
+            f"Parametr 'czas_trybu_pracy' musi mieścić się w zakresie od 15 minut do 48 godzin (otrzymano: {td_result})."
+        )
+
+    return td_result
+
 
 STREFA_SCHEMA = vol.Schema({
     vol.Required("nazwa"): cv.string,
@@ -17,10 +72,12 @@ STREFA_SCHEMA = vol.Schema({
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({
         vol.Required("piec_switch"): cv.entity_id,
+        vol.Required("czas_trybu_pracy"): waliduj_czas_trybu_pracy,
         vol.Optional("histereza", default=0.2): vol.Coerce(float),
         vol.Required("strefy"): vol.All(cv.ensure_list, [STREFA_SCHEMA]),
     })
 }, extra=vol.ALLOW_EXTRA)
+
 
 
 class GrzewcaManager:
@@ -29,6 +86,7 @@ class GrzewcaManager:
     def __init__(self, hass, config):
         self.hass = hass
         self.piec_switch = config["piec_switch"]
+        self._czas_trybu_config = config["czas_trybu_pracy"]
         self.histereza = float(config.get("histereza", 0.2))
         self.strefy_config = config["strefy"]
         # Stan zapotrzebowania dla każdej strefy (True/False)
@@ -66,6 +124,49 @@ class GrzewcaManager:
                 entity_id, state.state
             )
             return None
+
+    def pobierz_czas_trybu_pracy(self) -> timedelta:
+        """Przelicza konfigurację lub encję HA na obiekt timedelta."""
+        val = self._czas_trybu_config
+
+        if isinstance(val, str) and "." in val:
+            state_obj = self.hass.states.get(val)
+            if state_obj is None or state_obj.state in ("unavailable", "unknown"):
+                _LOGGER.warning("Brak odczytu encji czasu %s. Przyjmuję domyślnie 60 min.", val)
+                return timedelta(minutes=60)
+
+            # input_number (wartość stanu to liczba minut jako tekst)
+            if val.startswith("input_number."):
+                try:
+                    minuty = int(state_obj.state)
+                    return timedelta(minutes=minuty)
+                except ValueError:
+                    return timedelta(minutes=60)
+
+            # timer (czas trwania pobieramy z atrybutu 'duration' lub stanu)
+            elif val.startswith("timer."):
+                duration_str = state_obj.attributes.get("duration", state_obj.state)
+                try:
+                    return cv.time_period(duration_str)
+                except vol.Invalid:
+                    return timedelta(minutes=60)
+
+            # input_datetime (np. "01:30:00")
+            elif val.startswith("input_datetime."):
+                try:
+                    return cv.time_period(state_obj.state)
+                except vol.Invalid:
+                    return timedelta(minutes=60)
+
+        # Case 4A: Wartość została już sparsowana przez cv.time_period jako timedelta
+        if isinstance(val, timedelta):
+            return val
+
+        # Case 4B: Podano czystą liczbę (int/float) -> traktujemy jako minuty
+        if isinstance(val, (int, float)):
+            return timedelta(minutes=val)
+
+        return timedelta(minutes=60)
 
     def aktualizuj_i_przelicz(self) -> bool:
         """

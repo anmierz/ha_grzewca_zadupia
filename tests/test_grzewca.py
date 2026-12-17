@@ -15,6 +15,7 @@ class TestGrzewcaManager(unittest.TestCase):
         self.hass = MagicMock()
         self.config = {
             "piec_switch": "switch.symulator_piec",
+            "czas_trybu_pracy": 30,
             "histereza": 0.2,
             "strefy": [
                 {
@@ -110,6 +111,7 @@ class TestGrzewcaManager(unittest.TestCase):
         config = {
             DOMAIN: {
                 "piec_switch": "switch.symulator_piec",
+                "czas_trybu_pracy": 30,
                 "strefy": [
                     {
                         "nazwa": "Salon",
@@ -138,6 +140,7 @@ class TestGrzewcaManager(unittest.TestCase):
 
         conf = {
             "piec_switch": "switch.symulator_piec",
+            "czas_trybu_pracy": 45,
             "hastereza": 0.2,
             "strefy": [
                 {
