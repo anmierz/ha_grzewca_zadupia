@@ -1,6 +1,8 @@
 import logging
 from .const import TrybOgrzewania
 from datetime import timedelta
+from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util  # Używamy oficjalnego modułu czasu HA
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -11,6 +13,7 @@ class GrzewcaManager:
         self.hass = hass
         self.piec_switch = config["piec_switch"]
         self.tryb_select = None
+        self.czas_sensor = None
         self._czas_trybu_config = config["czas_trybu_pracy"]
         self.histereza = float(config.get("histereza", 0.2))
         self.strefy_config = config["strefy"]
@@ -21,7 +24,14 @@ class GrzewcaManager:
 
         # Domyślny stan przy uruchomieniu
         self._obecny_tryb = TrybOgrzewania.AUTOMAT
-        self._timer_unsub = None  # Miejsce na uchwyt antywstrząsowy / odliczający timer
+        self._unsub_timer = None  # Miejsce na uchwyt antywstrząsowy / odliczający timer
+
+    def _anuluj_timer(self) -> None:
+        """Anuluje obecnie uruchomiony timer, jeśli istnieje."""
+        if self._unsub_timer is not None:
+            _LOGGER.debug("Anulowanie dotychczasowego timera trybu pracy.")
+            self._unsub_timer()
+            self._unsub_timer = None
 
     def _pobierz_wartosc_float(self, entity_id: str) -> float | None:
         """Odczytuje wartość liczbową z encji HA z pełną diagnostyką przyczyn braku danych."""
@@ -55,20 +65,53 @@ class GrzewcaManager:
             return None
 
     async def async_ustaw_tryb(self, nowy_tryb: str) -> None:
-        """Obsługuje zmianę trybu pracy zgłoszoną z GUI lub automatyzacji."""
+        """Obsługuje zmianę trybu pracy zgłoszoną z GUI, automatyzacji lub kodu."""
         stary_tryb = self._obecny_tryb
 
-        if stary_tryb == nowy_tryb:
-            _LOGGER.debug("Tryb pracy się nie zmienił (nadal: %s)", nowy_tryb)
+        # 1. Jeśli to ten sam tryb bezterminowy (Automat/Lato) -> nic nie robimy
+        if stary_tryb == nowy_tryb and nowy_tryb in (TrybOgrzewania.AUTOMAT, TrybOgrzewania.LATO):
+            _LOGGER.debug("Brak zmiany – integracja jest już w trybie bezterminowym '%s'.", nowy_tryb)
             return
 
-        _LOGGER.info("🔥 Zmiana trybu pracy ogrzewania: '%s' ➔ '%s'", stary_tryb, nowy_tryb)
+        # 2. Dla pozostałych przypadków (zmiana trybu LUB restart timera w Wymuszone/Zawieszone)
+        self._anuluj_timer()
         self._obecny_tryb = nowy_tryb
 
-        # TODO: Logika akcji dla poszczególnych trybów:
-        # - Wymuszone / Zawieszone -> odpalenie timera na czas_trybu_pracy
-        # - Automat / Lato -> anulowanie ewentualnego timera
-        # - Przeliczenie stanu pieca: self.aktualizuj_i_przelicz()
+        if stary_tryb == nowy_tryb:
+            _LOGGER.info("⏱️ Odnowienie timera dla trybu '%s'.", nowy_tryb)
+        else:
+            _LOGGER.info("🔥 Zmiana trybu pracy ogrzewania: '%s' ➔ '%s'", stary_tryb, nowy_tryb)
+
+        # 3. Jeśli to tryb czasowy -> odpalamy timer na nowo
+        if nowy_tryb in (TrybOgrzewania.WYMUSZONE, TrybOgrzewania.ZAWIESZONE):
+            czas = self.pobierz_czas_trybu_pracy()
+            
+            # Obliczamy dokładny moment zakończenia w UTC
+            czas_docelowy = dt_util.utcnow() + czas
+            if self.czas_sensor:
+                self.czas_sensor.ustaw_czas_docelowy(czas_docelowy)
+
+            _LOGGER.info("⏱️ Uruchomiono timer dla trybu '%s' do: %s", nowy_tryb, czas_docelowy)
+
+            async def _obsluz_koniec_timera(now):
+                _LOGGER.info("⏱️ Czas trybu '%s' upłynął. Powrót do Automat.", nowy_tryb)
+                self._unsub_timer = None
+                if self.tryb_select:
+                    self.tryb_select.ustaw_stan_z_kodem(TrybOgrzewania.AUTOMAT)
+                await self.async_ustaw_tryb(TrybOgrzewania.AUTOMAT)
+
+            self._unsub_timer = async_call_later(
+                self.hass,
+                czas.total_seconds(),
+                _obsluz_koniec_timera,
+            )
+        else:
+            # Dla trybów Automat i Lato kasujemy wartość w sensorze
+            if self.czas_sensor:
+                self.czas_sensor.ustaw_czas_docelowy(None)
+
+        # 4. Przeliczamy stan
+        self.aktualizuj_i_przelicz()
 
     def pobierz_czas_trybu_pracy(self) -> timedelta:
         """Przelicza konfigurację lub encję HA na obiekt timedelta."""
@@ -119,6 +162,8 @@ class GrzewcaManager:
         Zwraca True jeśli przynajmniej jedna strefa wymaga grzania (logiczny OR).
         """
         przynajmniej_jedna_strefa_grzeje = False
+
+        _LOGGER.debug("🔄 [Przeliczanie] Aktualny tryb pracy: '%s'", self._obecny_tryb)
 
         for strefa in self.strefy_config:
             nazwa = strefa["nazwa"]

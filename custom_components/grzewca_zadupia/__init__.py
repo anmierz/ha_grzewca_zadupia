@@ -96,10 +96,15 @@ async def async_setup(hass, config):
 
     # Domyślnie przypisujemy None dla encji wyboru trybu
     manager.tryb_select = None
+    manager.czas_sensor = None
 
     # Zlecamy załadowanie platformy select (z pliku select.py)
     hass.async_create_task(
         discovery.async_load_platform(hass, "select", DOMAIN, {}, config)
+    )
+    # Podobnie sensor.
+    hass.async_create_task(
+        discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
     )
 
     # Zbierzmy wszystkie encje do nasłuchiwania (czujniki i nastawy ze wszystkich stref)
