@@ -65,11 +65,17 @@ def waliduj_czas_trybu_pracy(value):
 
     return td_result
 
+NASTAWA_SCHEMA = vol.Schema(
+    {
+        vol.Required("norm"): vol.Coerce(float),
+    },
+    extra=vol.ALLOW_EXTRA,  # Zezwala na dodatkowe klucze (*low, *high itp.)
+)
 
 STREFA_SCHEMA = vol.Schema({
     vol.Required("nazwa"): cv.string,
     vol.Required("czujnik_temp"): cv.entity_id,
-    vol.Required("nastawa_temp"): cv.entity_id,
+    vol.Required("nastawa_temp"): NASTAWA_SCHEMA,
 })
 
 CONFIG_SCHEMA = vol.Schema({
@@ -111,7 +117,7 @@ async def async_setup(hass, config):
     encji_do_nasluchu = []
     for strefa in conf["strefy"]:
         encji_do_nasluchu.append(strefa["czujnik_temp"])
-        encji_do_nasluchu.append(strefa["nastawa_temp"])
+        # encji_do_nasluchu.append(strefa["nastawa_temp"])
 
     async def _obsluz_zmiane_stanu(event):
         """Reakcja na zmianę dowolnej encji czujnika lub nastawy."""

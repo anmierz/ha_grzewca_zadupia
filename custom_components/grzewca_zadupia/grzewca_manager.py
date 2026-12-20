@@ -7,6 +7,49 @@ from homeassistant.util import dt as dt_util  # Używamy oficjalnego modułu cza
 
 _LOGGER = logging.getLogger(__name__)
 
+
+
+def waliduj_nastawy_strefy(nastawy: dict, nazwa_strefy: str) -> dict[str, float]:
+    """Waliduje słownik nastaw strefy. Wymaga klucza 'norm' oraz kluczy kończących się na '*low' lub '*high'."""
+    if not isinstance(nastawy, dict):
+        _LOGGER.error("Strefa '%s': 'nastawa_temp' musi być słownikiem!", nazwa_strefy)
+        raise ValueError(f"Strefa '{nazwa_strefy}': 'nastawa_temp' musi być słownikiem!")
+
+    if "norm" not in nastawy:
+        _LOGGER.error("Strefa '%s': brak wymaganej pozycji 'norm' w nastawach!", nazwa_strefy)
+        raise ValueError(f"Strefa '{nazwa_strefy}': nastawa_temp musi zawierać klucz 'norm'!")
+
+    przetworzone = {}
+    for klucz, wartosc in nastawy.items():
+        if klucz != "norm" and not (klucz.endswith("low") or klucz.endswith("high")):
+            _LOGGER.error(
+                "Strefa '%s': nieprawidłowy klucz nastawy '%s'. Dozwolone to 'norm' oraz klucze z końcówką '*low' lub '*high'!",
+                nazwa_strefy,
+                klucz,
+            )
+            raise ValueError(f"Nieprawidłowy klucz nastawy: '{klucz}' w strefie '{nazwa_strefy}'")
+        try:
+            przetworzone[klucz] = float(wartosc)
+        except (ValueError, TypeError):
+            _LOGGER.error("Strefa '%s': wartość dla nastawy '%s' nie jest liczbą (%s)!", nazwa_strefy, klucz, wartosc)
+            raise ValueError(f"Wartość nastawy '{klucz}' w strefie '{nazwa_strefy}' musi być liczbą!")
+
+    return przetworzone
+
+
+class GrzewcaStrefa:
+    """Reprezentacja pojedynczej strefy w pamięci managera."""
+
+    def __init__(self, nazwa: str, czujnik_temp: str, nastawy: dict[str, float]):
+        self.nazwa = nazwa
+        self.czujnik_temp = czujnik_temp
+        self.nastawy = nastawy
+        self.obecny_poziom: str = "norm"
+
+    def pobierz_docelowa_temp(self) -> float:
+        """Pobiera docelową temperaturę dla aktualnie wybranego poziomu."""
+        return self.nastawy.get(self.obecny_poziom, self.nastawy["norm"])
+
 class GrzewcaManager:
     """Zarządza logiką stref ogrzewania i sterowaniem piecem z uwzględnieniem histerezy."""
 
@@ -24,6 +67,19 @@ class GrzewcaManager:
             min_czas_dzialania=min_dzialania,
             min_czas_postoju=min_postoju,
         )
+
+        self.strefy: list[GrzewcaStrefa] = []
+        for s in config.get("strefy", []):
+            nazwa = s.get("nazwa") or s.get("czujnik_temp", "Nieznana")
+            czujnik = s.get("czujnik_temp")
+            if not czujnik:
+                _LOGGER.error("Błąd konfiguracji: strefa '%s' nie posiada wymaganego pola 'czujnik_temp'!", nazwa)
+                raise ValueError(f"Strefa '{nazwa}' musi posiadać zdefiniowany 'czujnik_temp'!")
+
+            nastawy_raw = s.get("nastawa_temp")
+            nastawy_prawidlowe = waliduj_nastawy_strefy(nastawy_raw, nazwa)
+            self.strefy.append(GrzewcaStrefa(nazwa, czujnik, nastawy_prawidlowe))
+
 
         self.tryb_select = None
         self.czas_sensor = None
@@ -200,7 +256,9 @@ class GrzewcaManager:
         for strefa in self.strefy_config:
             nazwa = strefa["nazwa"]
             temp_aktualna = self._pobierz_wartosc_float(strefa["czujnik_temp"])
-            temp_nastawiona = self._pobierz_wartosc_float(strefa["nastawa_temp"])
+            # temp_nastawiona = self._pobierz_wartosc_float(strefa["nastawa_temp"])
+            # TODO: na razie bierzemy norm
+            temp_nastawiona = float(strefa["nastawa_temp"]["norm"])
 
             if temp_aktualna is None or temp_nastawiona is None:
                 if self.stany_stref[nazwa]:

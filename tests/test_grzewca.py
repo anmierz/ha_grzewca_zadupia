@@ -22,7 +22,9 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
                 {
                     "nazwa": "Salon",
                     "czujnik_temp": "sensor.symulator_temp_salon",
-                    "nastawa_temp": "input_number.target_salon"
+                    "nastawa_temp": {
+                        "norm": 20
+                    }
                 }
             ]
         }
@@ -104,6 +106,7 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
     async def test_async_setup_rejestracja_nasluchiwania(self):
         """Test weryfikujący, czy przy inicjalizacji integracja rejestruje nasłuchiwanie zdarzeń."""
         mock_hass = MagicMock()
+        mock_hass.services.async_call = AsyncMock()
         mock_hass.data = {}
 
         # ✅ Zamykamy przekazaną korutynę, żeby GC nie zgłaszał warningu o braku await
@@ -117,7 +120,7 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
                     {
                         "nazwa": "Salon",
                         "czujnik_temp": "sensor.symulator_temp_salon",
-                        "nastawa_temp": "input_number.target_salon",
+                        "nastawa_temp": {"norm": 20},
                     }
                 ],
             }
@@ -161,7 +164,9 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
                 {
                     "nazwa": "Salon",
                     "czujnik_temp": "sensor.temp_salon",
-                    "nastawa_temp": "input_number.target_salon",
+                    "nastawa_temp": {
+                        "norm": 20
+                    },
                 }
             ],
         }
