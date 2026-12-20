@@ -1,6 +1,7 @@
 """Obsługa encji wyboru trybu ogrzewania (SelectEntity) dla Home Assistanta."""
 import logging
 from homeassistant.components.select import SelectEntity
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.core import HomeAssistant
 
 from .const import OPCJE_TRYBU, TrybOgrzewania
@@ -8,7 +9,7 @@ from .const import OPCJE_TRYBU, TrybOgrzewania
 _LOGGER = logging.getLogger(__name__)
 
 
-class GrzewcaTrybSelect(SelectEntity):
+class GrzewcaTrybSelect(SelectEntity, RestoreEntity):
     """Encja rozwijanej listy trybów pracy dla integracji Grzewca Zadupia."""
 
     _attr_has_entity_name = True
@@ -23,6 +24,25 @@ class GrzewcaTrybSelect(SelectEntity):
         self._attr_options = OPCJE_TRYBU
         # Domyślny stan przy uruchomieniu
         self._attr_current_option = TrybOgrzewania.AUTOMAT
+
+    async def async_added_to_hass(self) -> None:
+        """Wywoływane przy dodawaniu encji do HA - odzyskuje zapamiętany stan."""
+        await super().async_added_to_hass()
+
+        # Pobieramy ostatni zapisany stan z pamięci Home Assistanta
+        last_state = await self.async_get_last_state()
+
+        if last_state and last_state.state in self.options:
+            if last_state.state == TrybOgrzewania.LATO.value:
+                docelowy_tryb = TrybOgrzewania.LATO.value
+            else:
+                # Każdy inny/tymczasowy tryb po restarcie wraca bezpiecznie do Automatu
+                # Inaczej trzeba odtwarzać stan timera albo przypisać wartość inicjalną.
+                # Oba rozwiązania to sporo roboty.
+                docelowy_tryb = TrybOgrzewania.AUTOMAT.value
+
+            self._attr_current_option = docelowy_tryb
+            await self._manager.async_ustaw_tryb(docelowy_tryb)
 
     @property
     def current_option(self) -> str:
