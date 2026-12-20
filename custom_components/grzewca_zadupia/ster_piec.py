@@ -1,121 +1,89 @@
-"""Sterownik przekaźnika pieca z ochroną przed wyścigami i zbyt częstym przełączaniem (short cycling)."""
+"""Sterownik pieca z obsługą stanów docelowych i zabezpieczeniem czasowym."""
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
+from homeassistant.helpers.event import async_call_later
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class SterownikPieca:
-    """Odpowiada za bezpieczne sterowanie przekaźnikiem pieca z uwzględnieniem czasów min. pracy i postoju."""
+    """Klasa zarządzająca przełącznikiem pieca z zabezpieczeniem czasowym i stanem docelowym."""
 
     def __init__(
         self,
         hass: HomeAssistant,
         piec_switch: str,
-        min_czas_dzialania: int = 180,  # w sekundach (domyślnie 3 minuty)
-        min_czas_postoju: int = 180,    # w sekundach (domyślnie 3 minuty)
+        min_czas_dzialania: int = 180,
+        min_czas_postoju: int = 180,
     ):
         self.hass = hass
         self.piec_switch = piec_switch
-        self.min_czas_dzialania = timedelta(seconds=min_czas_dzialania)
-        self.min_czas_postoju = timedelta(seconds=min_czas_postoju)
+        self.min_czas_dzialania = min_czas_dzialania
+        self.min_czas_postoju = min_czas_postoju
 
-        self._ostatni_stan: bool | None = None
-        self._czas_ostatniej_zmiany: datetime | None = None
-        self._opozniony_task: asyncio.Task | None = None
+        self._stan_aktualny: bool = False
+        self._docelowy_stan: bool = False
+        self._blokada_czasowa: bool = False
+        self._unsub_timer = None
         self._lock = asyncio.Lock()
 
-    def czy_wlaczony(self) -> bool:
-        """Odczytuje obecny stan pieca (z pamięci podręcznej lub ze stanu HA)."""
-        if self._ostatni_stan is not None:
-            return self._ostatni_stan
-
-        stan = self.hass.states.get(self.piec_switch)
-        if stan is not None:
-            self._ostatni_stan = (stan.state == "on")
-            return self._ostatni_stan
-        return False
-
-    async def async_ustaw_stan(self, wlaczyc: bool) -> None:
-        """Zmienia stan pieca z uwzględnieniem minimalnych czasów pracy i postoju."""
+    async def async_ustaw_stan(self, nowy_stan: bool) -> None:
+        """Ustawia pożądany stan docelowy i dokonuje przeliczenia."""
         async with self._lock:
-            # 1. Jeśli jest w toku odroczona zmiana stanu, anulujemy ją (nowe żądanie ma priorytet)
-            if self._opozniony_task and not self._opozniony_task.done():
-                _LOGGER.debug("Anulowanie wcześniej zaplanowanego odroczenia przełączenia pieca.")
-                self._opozniony_task.cancel()
-                self._opozniony_task = None
+            self._docelowy_stan = nowy_stan
+            await self._async_sprawdz_i_przelacz()
 
-            stan_obecny = self.czy_wlaczony()
+    def _pobierz_stan_z_ha(self) -> bool:
+        """Odczytuje rzeczywisty stan encji z Home Assistanta."""
+        state_obj = self.hass.states.get(self.piec_switch)
+        if state_obj is not None:
+            return state_obj.state == "on"
+        return self._stan_aktualny if self._stan_aktualny is not None else False
 
-            # Jeśli obecny stan jest zgodny z żądanym -> brak akcji
-            if stan_obecny == wlaczyc:
-                _LOGGER.debug("Piec (%s) jest już w żądanym stanie: %s", self.piec_switch, wlaczyc)
-                return
+    async def _async_sprawdz_i_przelacz(self) -> None:
+        """Sprawdza stan docelowy i wykonuje przełączenie, jeśli brak blokady."""
+        if self._blokada_czasowa:
+            return
 
-            now = dt_util.utcnow()
+        # Pobieramy stan z HA, a nie tylko z lokalnej pamięci
+        aktualny = self._pobierz_stan_z_ha()
 
-            # 2. Ochrona przed zbyt częstym przełączaniem (short-cycling)
-            if self._czas_ostatniej_zmiany is not None:
-                czas_od_zmiany = now - self._czas_ostatniej_zmiany
+        # Jeśli stan w HA już jest zgodny z docelowym, aktualizujemy naszą zmienną i wychodzimy
+        if aktualny == self._docelowy_stan:
+            self._stan_aktualny = aktualny
+            return
 
-                # Chcemy WYŁĄCZYĆ piec, ale pracował zbyt krótko
-                if not wlaczyc and czas_od_zmiany < self.min_czas_dzialania:
-                    pozostalo = (self.min_czas_dzialania - czas_od_zmiany).total_seconds()
-                    _LOGGER.info(
-                        "🛡️ Ochrona pieca: Piec pracował dopiero %.0fs (min. %.0fs). Wyłączenie odroczone o %.0fs.",
-                        czas_od_zmiany.total_seconds(),
-                        self.min_czas_dzialania.total_seconds(),
-                        pozostalo,
-                    )
-                    self._opozniony_task = asyncio.create_task(
-                        self._wykonaj_opozniona_zmiane(wlaczyc=False, opoznienie_sekund=pozostalo)
-                    )
-                    return
+        # Przełączamy fizyczny stan
+        self._stan_aktualny = self._docelowy_stan
+        self._blokada_czasowa = True
 
-                # Chcemy WŁĄCZYĆ piec, ale odpoczywał zbyt krótko
-                if wlaczyc and czas_od_zmiany < self.min_czas_postoju:
-                    pozostalo = (self.min_czas_postoju - czas_od_zmiany).total_seconds()
-                    _LOGGER.info(
-                        "🛡️ Ochrona pieca: Piec odpoczywał dopiero %.0fs (min. %.0fs). Włączenie odroczone o %.0fs.",
-                        czas_od_zmiany.total_seconds(),
-                        self.min_czas_postoju.total_seconds(),
-                        pozostalo,
-                    )
-                    self._opozniony_task = asyncio.create_task(
-                        self._wykonaj_opozniona_zmiane(wlaczyc=True, opoznienie_sekund=pozostalo)
-                    )
-                    return
+        service = "turn_on" if self._stan_aktualny else "turn_off"
+        await self.hass.services.async_call(
+            "switch",
+            service,
+            {"entity_id": self.piec_switch},
+            blocking=True,
+        )
 
-            # 3. Brak ograniczeń czasowych -> przełączamy natychmiast
-            await self._wykonaj_fizyczna_zmiane(wlaczyc)
+        # Uruchamiamy odpowiedni timer minimalnego czasu
+        czas_blokady = (
+            self.min_czas_dzialania if self._stan_aktualny else self.min_czas_postoju
+        )
+        self._unsub_timer = async_call_later(
+            self.hass,
+            czas_blokady,
+            self._async_odblokuj_i_przelicz,
+        )
 
-    async def _wykonaj_opozniona_zmiane(self, wlaczyc: bool, opoznienie_sekund: float) -> None:
-        """Czeka wyznaczony czas i wykonuje fizyczną zmianę stanu po odroczeniu."""
-        try:
-            await asyncio.sleep(opoznienie_sekund)
-            async with self._lock:
-                await self._wykonaj_fizyczna_zmiane(wlaczyc)
-        except asyncio.CancelledError:
-            _LOGGER.debug("Odroczona zmiana stanu pieca na %s została anulowana.", wlaczyc)
-
-    async def _wykonaj_fizyczna_zmiane(self, wlaczyc: bool) -> None:
-        """Wysyła komendę switch.turn_on / switch.turn_off do Home Assistanta."""
-        usluga = "turn_on" if wlaczyc else "turn_off"
-        akcja_str = "🚀 Włączam" if wlaczyc else "🛑 Wyłączam"
-
-        _LOGGER.info("%s piec (%s)", akcja_str, self.piec_switch)
-        try:
-            await self.hass.services.async_call(
-                "switch",
-                usluga,
-                {"entity_id": self.piec_switch},
-                blocking=True,
+    async def _async_odblokuj_i_przelicz(self, _now) -> None:
+        """Callback po wygaśnięciu timera blokady czasowej."""
+        async with self._lock:
+            self._blokada_czasowa = False
+            self._unsub_timer = None
+            _LOGGER.debug(
+                "SterownikPieca: Koniec blokady czasowej. Weryfikacja stanu docelowego: %s",
+                self._docelowy_stan,
             )
-            self._ostatni_stan = wlaczyc
-            self._czas_ostatniej_zmiany = dt_util.utcnow()
-        except Exception as err:
-            _LOGGER.error("Błąd podczas wysyłania komendy %s do pieca %s: %s", usluga, self.piec_switch, err)
+            await self._async_sprawdz_i_przelacz()

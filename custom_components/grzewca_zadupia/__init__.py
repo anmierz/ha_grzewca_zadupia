@@ -100,11 +100,11 @@ async def async_setup(hass, config):
 
     # Zlecamy załadowanie platformy select (z pliku select.py)
     hass.async_create_task(
-        await discovery.async_load_platform(hass, "select", DOMAIN, {}, config)
+        discovery.async_load_platform(hass, "select", DOMAIN, {}, config)
     )
     # Podobnie sensor.
     hass.async_create_task(
-        await discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
+        discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
     )
 
     # Zbierzmy wszystkie encje do nasłuchiwania (czujniki i nastawy ze wszystkich stref)

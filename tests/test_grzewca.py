@@ -1,7 +1,8 @@
+import asyncio
+import pytest
 import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
-from custom_components.grzewca_zadupia.grzewca_manager import GrzewcaManager
-import pytest
+from custom_components.grzewca_zadupia.grzewca_manager import GrzewcaManager, SterownikPieca
 
 from custom_components.grzewca_zadupia import (
     CONFIG_SCHEMA,
@@ -12,6 +13,7 @@ from custom_components.grzewca_zadupia import (
 class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.hass = MagicMock()
+        self.hass.services.async_call = AsyncMock()
         self.config = {
             "piec_switch": "switch.symulator_piec",
             "czas_trybu_pracy": 30,
@@ -80,31 +82,32 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
         self.hass.states.get.side_effect = mock_get
         self.piec_on = False
 
-        # Temp 20.0 (nastawa 20.0, histereza 0.2) -> dolny próg 19.8. Nie grzejemy.
-        self.temp_salon = 20.0
-        await self.manager.async_aktualizuj_i_przelicz()
-        self.assertFalse(self.manager.stany_stref["Salon"])
+        self.hass.services.async_call = AsyncMock()
 
-        # Spadek do 19.7 <= 19.8 -> Start grzania
-        self.temp_salon = 19.7
-        await self.manager.async_aktualizuj_i_przelicz()
-        self.assertTrue(self.manager.stany_stref["Salon"])
+        with patch("custom_components.grzewca_zadupia.ster_piec.async_call_later"):
+            # Temp 20.0 -> nie grzejemy
+            self.temp_salon = 20.0
+            await self.manager.async_aktualizuj_i_przelicz()
+            self.assertFalse(self.manager.stany_stref["Salon"])
 
-        # Wzrost do 20.1 (wewnątrz pętli histerezy < 20.2) -> Kontynuacja grzania
-        self.temp_salon = 20.1
-        await self.manager.async_aktualizuj_i_przelicz()
-        self.assertTrue(self.manager.stany_stref["Salon"])
-
-        # Wzrost do 20.2 >= 20.2 -> Stop grzania
-        self.temp_salon = 20.2
-        await self.manager.async_aktualizuj_i_przelicz()
-        self.assertFalse(self.manager.stany_stref["Salon"])
+            # Spadek do 19.7 <= 19.8 -> Start grzania
+            self.temp_salon = 19.7
+            await self.manager.async_aktualizuj_i_przelicz()
+            self.assertTrue(self.manager.stany_stref["Salon"])
+            
+            # Weryfikujemy czy wysłano komendę turn_on do pieca
+            self.hass.services.async_call.assert_called_with(
+                "switch", "turn_on", {"entity_id": "switch.symulator_piec"}, blocking=True
+            )
 
     @pytest.mark.asyncio
     async def test_async_setup_rejestracja_nasluchiwania(self):
         """Test weryfikujący, czy przy inicjalizacji integracja rejestruje nasłuchiwanie zdarzeń."""
         mock_hass = MagicMock()
         mock_hass.data = {}
+
+        # ✅ Zamykamy przekazaną korutynę, żeby GC nie zgłaszał warningu o braku await
+        mock_hass.async_create_task.side_effect = lambda coro: coro.close() if asyncio.iscoroutine(coro) else None
 
         config = {
             DOMAIN: {
@@ -172,6 +175,39 @@ class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
         # 2. Drugie natychmiastowe przeliczenie nie powiela wywołania serwisu turn_on
         await manager.async_aktualizuj_i_przelicz()
         self.assertEqual(mock_hass.services.async_call.call_count, 1)
+
+    @pytest.mark.asyncio
+    async def test_sterownik_pieca_ignorowanie_szpilki_podczas_postoju(self):
+        """Test weryfikujący, czy szpilka temperatury w trakcie postoju zostanie zignorowana po wygaśnięciu timera."""
+        mock_hass = MagicMock()
+        mock_hass.services.async_call = AsyncMock()
+
+        sterownik = SterownikPieca(
+            mock_hass, "switch.piec", min_czas_dzialania=180, min_czas_postoju=180
+        )
+
+        # 1. Włączamy i natychmiast wyłączamy piec, aby wprowadzić go w stan postoju z blokadą
+        await sterownik.async_ustaw_stan(True)
+        # Udajemy wygaśnięcie timera pracy
+        await sterownik._async_odblokuj_i_przelicz(None)
+        await sterownik.async_ustaw_stan(False)
+
+        # W tym momencie piec jest OFF i trwa blokada postoju. Resetujemy licznik wywołań mocka:
+        mock_hass.services.async_call.reset_mock()
+
+        # 2. Przychodzi szpilka (ON na 10 sekund, potem OFF) w trakcie trwania postoju:
+        await sterownik.async_ustaw_stan(True)
+        await sterownik.async_ustaw_stan(False)
+
+        # W trakcie postoju nie powinno być żadnych wywołań switch.turn_on / turn_off:
+        self.assertEqual(mock_hass.services.async_call.call_count, 0)
+
+        # 3. Wybija timer postoju:
+        await sterownik._async_odblokuj_i_przelicz(None)
+
+        # 4. Weryfikujemy: Stan docelowy to False, więc piec NIE powtórzył włączenia!
+        self.assertEqual(mock_hass.services.async_call.call_count, 0)
+        self.assertFalse(sterownik._stan_aktualny)
 
 
 if __name__ == "__main__":

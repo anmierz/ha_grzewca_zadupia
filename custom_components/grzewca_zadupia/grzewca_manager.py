@@ -124,7 +124,7 @@ class GrzewcaManager:
                 self.czas_sensor.ustaw_czas_docelowy(None)
 
         # 4. Przeliczamy stan
-        self.aktualizuj_i_przelicz()
+        await self.async_aktualizuj_i_przelicz()
 
     def pobierz_czas_trybu_pracy(self) -> timedelta:
         """Przelicza konfigurację lub encję HA na obiekt timedelta."""
@@ -169,71 +169,6 @@ class GrzewcaManager:
 
         return timedelta(minutes=60)
 
-    def aktualizuj_i_przelicz_to_remove(self) -> bool:
-        """
-        Przelicza zapotrzebowanie dla wszystkich stref z uwzględnieniem histerezy.
-        Zwraca True jeśli przynajmniej jedna strefa wymaga grzania (logiczny OR).
-        """
-        przynajmniej_jedna_strefa_grzeje = False
-
-        _LOGGER.debug("🔄 [Przeliczanie] Aktualny tryb pracy: '%s'", self._obecny_tryb)
-
-        for strefa in self.strefy_config:
-            nazwa = strefa["nazwa"]
-            temp_aktualna = self._pobierz_wartosc_float(strefa["czujnik_temp"])
-            temp_nastawiona = self._pobierz_wartosc_float(strefa["nastawa_temp"])
-
-            # Jeśli brak odczytu, zachowujemy dotychczasowy stan strefy
-            if temp_aktualna is None or temp_nastawiona is None:
-                _LOGGER.warning("Brak odczytu dla strefy %s. Pomijam przeliczenie strefy.", nazwa)
-                if self.stany_stref[nazwa]:
-                    przynajmniej_jedna_strefa_grzeje = True
-                continue
-
-            stan_obecny = self.stany_stref[nazwa]
-
-            # Logika pętli histerezy symetrycznej (+/- histereza)
-            if not stan_obecny:
-                # Strefa nie grzała -> włączamy jeśli temp <= nastawa - histereza
-                if temp_aktualna <= (temp_nastawiona - self.histereza):
-                    self.stany_stref[nazwa] = True
-                    _LOGGER.info(
-                        "🔥 Strefa [%s] wymaga grzania (Temp: %s°C <= %s°C)",
-                        nazwa, temp_aktualna, temp_nastawiona - self.histereza
-                    )
-            else:
-                # Strefa grzała -> wyłączamy dopiero gdy temp >= nastawa + histereza
-                if temp_aktualna >= (temp_nastawiona + self.histereza):
-                    self.stany_stref[nazwa] = False
-                    _LOGGER.info(
-                        "❄️ Strefa [%s] osiągnęła temperaturę (Temp: %s°C >= %s°C)",
-                        nazwa, temp_aktualna, temp_nastawiona + self.histereza
-                    )
-
-            if self.stany_stref[nazwa]:
-                przynajmniej_jedna_strefa_grzeje = True
-
-        # Sterowanie piecem (Logiczny OR z ochroną przed wyścigami)
-        if self._docelowy_stan_pieca is not None:
-            piec_jest_wlaczony = self._docelowy_stan_pieca
-        else:
-            stan_pieca = self.hass.states.get(self.piec_switch)
-            piec_jest_wlaczony = stan_pieca is not None and stan_pieca.state == "on"
-
-        if przynajmniej_jedna_strefa_grzeje and not piec_jest_wlaczony:
-            self._docelowy_stan_pieca = True
-            _LOGGER.info("🚀 Włączam piec (%s) - przynajmniej jedna strefa wymaga ciepła.", self.piec_switch)
-            self.hass.async_create_task(
-                self.hass.services.async_call("homeassistant", "turn_on", {"entity_id": self.piec_switch})
-            )
-        elif not przynajmniej_jedna_strefa_grzeje and piec_jest_wlaczony:
-            self._docelowy_stan_pieca = False
-            _LOGGER.info("🛑 Wyłączam piec (%s) - żadna strefa nie zgłasza zapotrzebowania.", self.piec_switch)
-            self.hass.async_create_task(
-                self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": self.piec_switch})
-            )
-
-        return przynajmniej_jedna_strefa_grzeje
 
     async def async_aktualizuj_i_przelicz(self) -> None:
         """Wylicza potrzebę grzania (Tryb + Strefy) i przekazuje decyzję do sterownika pieca."""
