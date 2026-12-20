@@ -61,7 +61,7 @@ class SterownikPieca:
 
         service = "turn_on" if self._stan_aktualny else "turn_off"
         await self.hass.services.async_call(
-            "switch",
+            "homeassistant",  # Ogarnie switch ale też input_boolean na etapie testów
             service,
             {"entity_id": self.piec_switch},
             blocking=True,
