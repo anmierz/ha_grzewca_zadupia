@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from custom_components.grzewca_zadupia.grzewca_manager import GrzewcaManager
 import pytest
 
@@ -9,7 +9,7 @@ from custom_components.grzewca_zadupia import (
     async_setup,
 )
 
-class TestGrzewcaManager(unittest.TestCase):
+class TestGrzewcaManager(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.hass = MagicMock()
         self.config = {
@@ -64,7 +64,8 @@ class TestGrzewcaManager(unittest.TestCase):
         val = self.manager._pobierz_wartosc_float("sensor.symulator_temp_salon")
         self.assertEqual(val, 21.5)
 
-    def test_histereza_i_logika_or(self):
+    @pytest.mark.asyncio
+    async def test_histereza_i_logika_or(self):
         # Test pełnego cyklu histerezy
         def mock_get(entity_id):
             m = MagicMock()
@@ -81,29 +82,27 @@ class TestGrzewcaManager(unittest.TestCase):
 
         # Temp 20.0 (nastawa 20.0, histereza 0.2) -> dolny próg 19.8. Nie grzejemy.
         self.temp_salon = 20.0
-        self.manager.aktualizuj_i_przelicz()
+        await self.manager.async_aktualizuj_i_przelicz()
         self.assertFalse(self.manager.stany_stref["Salon"])
 
         # Spadek do 19.7 <= 19.8 -> Start grzania
         self.temp_salon = 19.7
-        self.manager.aktualizuj_i_przelicz()
+        await self.manager.async_aktualizuj_i_przelicz()
         self.assertTrue(self.manager.stany_stref["Salon"])
 
         # Wzrost do 20.1 (wewnątrz pętli histerezy < 20.2) -> Kontynuacja grzania
         self.temp_salon = 20.1
-        self.manager.aktualizuj_i_przelicz()
+        await self.manager.async_aktualizuj_i_przelicz()
         self.assertTrue(self.manager.stany_stref["Salon"])
 
         # Wzrost do 20.2 >= 20.2 -> Stop grzania
         self.temp_salon = 20.2
-        self.manager.aktualizuj_i_przelicz()
+        await self.manager.async_aktualizuj_i_przelicz()
         self.assertFalse(self.manager.stany_stref["Salon"])
 
     @pytest.mark.asyncio
-    def test_async_setup_rejestracja_nasluchiwania(self):
+    async def test_async_setup_rejestracja_nasluchiwania(self):
         """Test weryfikujący, czy przy inicjalizacji integracja rejestruje nasłuchiwanie zdarzeń."""
-        import asyncio
-
         mock_hass = MagicMock()
         mock_hass.data = {}
 
@@ -121,15 +120,29 @@ class TestGrzewcaManager(unittest.TestCase):
             }
         }
 
-        res = asyncio.run(async_setup(mock_hass, config))
-        self.assertTrue(res)
+        # Zaślepiamy discovery.async_load_platform, żeby test nie próbował ładować prawdziwego HA
+        with patch(
+            "homeassistant.helpers.discovery.async_load_platform",
+            new_callable=AsyncMock,
+        ) as mock_load:
+            res = await async_setup(mock_hass, config)
 
-        # SPRAWDZENIE: Nasłuchiwacz został poprawnie zarejestrowany (call_count >= 1)
-        self.assertGreater(mock_hass.bus.async_listen.call_count, 0)
+            # 1. Sprawdzamy czy setup zwrócił True
+            self.assertTrue(res)
 
-    def test_zapobieganie_wyscigom_race_condition(self):
+            # 2. Sprawdzamy czy zarejestrowano nasłuchiwanie zdarzeń
+            self.assertGreater(mock_hass.bus.async_listen.call_count, 0)
+
+            # 3. (Opcjonalnie) Możemy sprawdzić, czy wywołano ładowanie 2 platform (select i sensor)
+            self.assertEqual(mock_load.call_count, 2)
+
+
+    @pytest.mark.asyncio
+    async def test_zapobieganie_wyscigom_race_condition(self):
         """Test 4: Zapobieganie wielokrotnym wywołaniom serwisu przy szybkich zdarzeniach."""
         mock_hass = MagicMock()
+        # ✅ Kluczowa poprawka: usługa w HA jest asynchroniczna, więc musi być AsyncMock
+        mock_hass.services.async_call = AsyncMock()
         states_dict = {
             "switch.symulator_piec": Mock(state="off"),
             "sensor.temp_salon": Mock(state="19.0"),
@@ -153,13 +166,13 @@ class TestGrzewcaManager(unittest.TestCase):
         manager = GrzewcaManager(mock_hass, conf)
 
         # 1. Pierwsze przeliczenie wysyła turn_on
-        manager.aktualizuj_i_przelicz()
+        await manager.async_aktualizuj_i_przelicz()
         self.assertEqual(mock_hass.services.async_call.call_count, 1)
 
-        # 2. Drugie natychmiastowe przeliczenie (gdy stan w HA nie zdążył się odświeżyć w states)
-        # nie powiela wywołania serwisu turn_on
-        manager.aktualizuj_i_przelicz()
+        # 2. Drugie natychmiastowe przeliczenie nie powiela wywołania serwisu turn_on
+        await manager.async_aktualizuj_i_przelicz()
         self.assertEqual(mock_hass.services.async_call.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

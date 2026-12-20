@@ -100,11 +100,11 @@ async def async_setup(hass, config):
 
     # Zlecamy załadowanie platformy select (z pliku select.py)
     hass.async_create_task(
-        discovery.async_load_platform(hass, "select", DOMAIN, {}, config)
+        await discovery.async_load_platform(hass, "select", DOMAIN, {}, config)
     )
     # Podobnie sensor.
     hass.async_create_task(
-        discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
+        await discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
     )
 
     # Zbierzmy wszystkie encje do nasłuchiwania (czujniki i nastawy ze wszystkich stref)
@@ -116,13 +116,13 @@ async def async_setup(hass, config):
     async def _obsluz_zmiane_stanu(event):
         """Reakcja na zmianę dowolnej encji czujnika lub nastawy."""
         _LOGGER.debug("Zdarzenie zmiany stanu dla encji w Grzewcy: %s", event.data.get("entity_id"))
-        manager.aktualizuj_i_przelicz()
+        await manager.async_aktualizuj_i_przelicz()
 
     # Rejestracja nasłuchiwacza zdarzeń w magistrali HA
     async_track_state_change_event(hass, encji_do_nasluchu, _obsluz_zmiane_stanu)
 
     # Pierwsze przeliczenie od razu przy starcie integracji
-    manager.aktualizuj_i_przelicz()
+    await manager.async_aktualizuj_i_przelicz()
 
     _LOGGER.info(
         "🔥 Integracja Grzewca Zadupia została pomyślnie załadowana. Nasłuchiwanie na %d encjach.",

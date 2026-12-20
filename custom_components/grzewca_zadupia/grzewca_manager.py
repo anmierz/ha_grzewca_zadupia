@@ -1,5 +1,6 @@
 import logging
 from .const import TrybOgrzewania
+from .ster_piec import SterownikPieca
 from datetime import timedelta
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util  # Używamy oficjalnego modułu czasu HA
@@ -12,6 +13,18 @@ class GrzewcaManager:
     def __init__(self, hass, config):
         self.hass = hass
         self.piec_switch = config["piec_switch"]
+
+        # Odczyt parametrów z konfiguracji (z domyślnym czasem 180 s = 3 minuty)
+        min_dzialania = config.get("min_czas_dzialania_pieca", 180)
+        min_postoju = config.get("min_czas_postoju_pieca", 180)
+
+        self.sterownik_pieca = SterownikPieca(
+            hass,
+            self.piec_switch,
+            min_czas_dzialania=min_dzialania,
+            min_czas_postoju=min_postoju,
+        )
+
         self.tryb_select = None
         self.czas_sensor = None
         self._czas_trybu_config = config["czas_trybu_pracy"]
@@ -156,7 +169,7 @@ class GrzewcaManager:
 
         return timedelta(minutes=60)
 
-    def aktualizuj_i_przelicz(self) -> bool:
+    def aktualizuj_i_przelicz_to_remove(self) -> bool:
         """
         Przelicza zapotrzebowanie dla wszystkich stref z uwzględnieniem histerezy.
         Zwraca True jeśli przynajmniej jedna strefa wymaga grzania (logiczny OR).
@@ -219,5 +232,58 @@ class GrzewcaManager:
             self.hass.async_create_task(
                 self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": self.piec_switch})
             )
+
+        return przynajmniej_jedna_strefa_grzeje
+
+    async def async_aktualizuj_i_przelicz(self) -> None:
+        """Wylicza potrzebę grzania (Tryb + Strefy) i przekazuje decyzję do sterownika pieca."""
+        _LOGGER.debug("🔄 Przeliczanie stanu integracji (Tryb: %s)", self._obecny_tryb)
+
+        potrzeba_grzania: bool = False
+
+        # 1. Sprawdzenie nadrzędnego trybu pracy
+        if self._obecny_tryb == TrybOgrzewania.WYMUSZONE:
+            potrzeba_grzania = True
+            _LOGGER.info("🔥 Tryb Wymuszone grzanie: Żądanie grzania = True")
+
+        elif self._obecny_tryb in (TrybOgrzewania.ZAWIESZONE, TrybOgrzewania.LATO):
+            potrzeba_grzania = False
+            _LOGGER.info("❄️ Tryb %s: Żądanie grzania = False", self._obecny_tryb)
+
+        else:
+            # 2. Tryb AUTOMAT – wyliczamy strefy wg histerezy jak dotychczas
+            potrzeba_grzania = self._wylicz_potrzebe_stref()
+            _LOGGER.info("🤖 Tryb Automat: Żądanie grzania ze stref = %s", potrzeba_grzania)
+
+        # 3. Przekazanie decyzji do Sterownika Pieca
+        await self.sterownik_pieca.async_ustaw_stan(potrzeba_grzania)
+
+    def _wylicz_potrzebe_stref(self) -> bool:
+        """Przelicza symetryczną histerezę dla stref i zwraca True jeśli min. jedna strefa wymaga ciepła."""
+        przynajmniej_jedna_strefa_grzeje = False
+
+        for strefa in self.strefy_config:
+            nazwa = strefa["nazwa"]
+            temp_aktualna = self._pobierz_wartosc_float(strefa["czujnik_temp"])
+            temp_nastawiona = self._pobierz_wartosc_float(strefa["nastawa_temp"])
+
+            if temp_aktualna is None or temp_nastawiona is None:
+                if self.stany_stref[nazwa]:
+                    przynajmniej_jedna_strefa_grzeje = True
+                continue
+
+            stan_obecny = self.stany_stref[nazwa]
+
+            if not stan_obecny:
+                if temp_aktualna <= (temp_nastawiona - self.histereza):
+                    self.stany_stref[nazwa] = True
+                    _LOGGER.info("🔥 Strefa [%s] wymaga grzania (Temp: %s°C <= %s°C)", nazwa, temp_aktualna, temp_nastawiona - self.histereza)
+            else:
+                if temp_aktualna >= (temp_nastawiona + self.histereza):
+                    self.stany_stref[nazwa] = False
+                    _LOGGER.info("❄️ Strefa [%s] osiągnęła temperaturę (Temp: %s°C >= %s°C)", nazwa, temp_aktualna, temp_nastawiona + self.histereza)
+
+            if self.stany_stref[nazwa]:
+                przynajmniej_jedna_strefa_grzeje = True
 
         return przynajmniej_jedna_strefa_grzeje
