@@ -130,6 +130,14 @@ async def async_setup(hass, config):
     # Pierwsze przeliczenie od razu przy starcie integracji
     await manager.async_aktualizuj_i_przelicz()
 
+    # Rejestracja panelu administracyjnego (błąd panelu nie może wyłączyć sterowania grzaniem)
+    try:
+        from .admin_panel import async_setup_admin_panel
+
+        await async_setup_admin_panel(hass, manager)
+    except Exception as err:
+        _LOGGER.exception("Nie udało się zarejestrować panelu administracyjnego Grzewcy: %s", err)
+
     _LOGGER.info(
         "🔥 Integracja Grzewca Zadupia została pomyślnie załadowana. Nasłuchiwanie na %d encjach.",
         len(encji_do_nasluchu)

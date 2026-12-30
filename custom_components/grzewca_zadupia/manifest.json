@@ -6,7 +6,9 @@
   ],
   "dependencies": [
     "select",
-    "sensor"
+    "sensor",
+    "http",
+    "frontend"
   ],
   "documentation": "https://github.com/anmierz/ha_grzewca_zadupia",
   "integration_type": "service",
